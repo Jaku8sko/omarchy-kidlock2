@@ -1,0 +1,7 @@
+{
+  "tooltip.unavailable": "Keyboard lock unavailable -- click to retry (run kidlock doctor if stuck)",
+  "tooltip.switching": "Switching keyboard lock...",
+  "tooltip.on": "Keyboard lock is ON -- click to turn OFF",
+  "tooltip.off": "Keyboard lock is OFF -- click to turn ON",
+  "tooltip.failed": "Keyboard lock did not switch -- click to retry (run kidlock doctor for the reason)"
+}

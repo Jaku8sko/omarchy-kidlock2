@@ -21,6 +21,12 @@
   animation: kidlock-blink 1.2s steps(2, start) infinite;
 }
 
+#custom-kidlock.unavailable {
+  background: #3d3320;
+  color: #ffe0a3;
+  border: 1px solid #d9a441;
+}
+
 @keyframes kidlock-blink {
   50% { border-color: #ffb3b3; }
 }

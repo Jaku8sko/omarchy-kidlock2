@@ -1,21 +1,16 @@
 // Waybar "custom/kidlock" module for the classroom keyboard lock.
-// Tested against the kidlock CLI in this repo. On Omarchy 4+ the default bar
-// is Quickshell-based (see ../quickshell/); use this file on systems that
-// still run Waybar (older Omarchy, stock Hyprland setups).
-//
+// On Omarchy 4+ the default bar is Quickshell-based (see ../quickshell/);
+// use this file on Hyprland setups that run Waybar.
+
 // INSTALL (Waybar):
-//   1. Merge the "custom/kidlock" object below into your waybar config's
-//      "modules-center" array, e.g.:
-//          "modules-center": ["custom/kidlock", "clock"],
-//   2. Append ../waybar/kidlock.css (this repo's waybar/kidlock.css) to your
-//      waybar style.css.
-//   3. Reload waybar:  pkill waybar; waybar &   (or: systemctl --user restart waybar)
-//   4. Click the module with the MOUSE to toggle. Keyboard cannot toggle it
-//      while locked -- that is the point.
+//   1. Merge the "custom/kidlock" object below into your waybar config, and
+//      add "custom/kidlock" to "modules-center".
+//   2. Append ../waybar/kidlock.css to your Waybar style.css.
+//   3. Reload Waybar: systemctl --user restart waybar (or restart waybar).
+//   4. Left-click toggles lock ON/OFF. Right-click always unlocks (recovery).
 //
-// The module polls `kidlock status --waybar` (JSON, never fails) every
-// 2 seconds. Clicking runs `kidlock toggle`. Polling (not signals) is used
-// on purpose: the widget recovers on its own if it ever misses an event.
+// `status --waybar` always prints valid JSON, including a yellow
+// "unavailable" state if Hyprland cannot be reached.
 
 {
   "custom/kidlock": {

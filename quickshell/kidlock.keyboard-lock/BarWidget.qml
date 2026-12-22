@@ -1,95 +1,135 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
-// kidlock.keyboard-lock -- centre-bar mouse toggle for the classroom lock.
-//
-// State source of truth is the Hyprland submap; this widget mirrors it by
-// polling `kidlock status --flat` (prints LOCKED/UNLOCKED, never fails) and
-// by watching the state file so a toggle reflects immediately.
-//
-// Click (mouse only -- keyboard is irrelevant here):
-//   UNLOCKED -> `kidlock lock`, LOCKED -> `kidlock unlock`.
-// If the compositor is unreachable the button dims itself instead of lying.
+// Simple lock ON / OFF button for the Omarchy bar.
+// State comes only from `kidlock status` (which reads Hyprland's submap).
 BarWidget {
   id: root
   moduleName: "kidlock.keyboard-lock"
 
+  // Installed CLI location is fixed so the widget works even when the shell's
+  // PATH lacks ~/.local/bin. Exposed as a property for offline visual tests.
+  property string cliPath: Quickshell.env("HOME") + "/.local/bin/kidlock"
   property bool locked: false
   property bool reachable: true
-  property var anchorItem: button
+  property bool actionFailed: false
+  property bool refreshPending: false
 
-  implicitWidth: button.implicitWidth + 8
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  // Re-read state from the CLI; cheap enough to run on a timer so the
-  // widget self-heals if it ever misses a change (bar restart, etc.).
   function refresh() {
-    statusProc.running = true
+    if (statusProc.running) refreshPending = true
+    else statusProc.running = true
+  }
+
+  function toggle() {
+    if (toggleProc.running) return
+    toggleProc.running = true
   }
 
   Process {
     id: statusProc
-    command: ["kidlock", "status", "--flat"]
+    command: [root.cliPath, "status", "--flat"]
+
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         var s = text.trim()
-        root.locked = (s === "LOCKED")
-        root.reachable = true
+        if (s === "LOCKED" || s === "UNLOCKED") {
+          root.locked = (s === "LOCKED")
+          root.reachable = true
+        } else {
+          root.reachable = false
+        }
       }
     }
+
     onExited: function(exitCode) {
       if (exitCode !== 0) root.reachable = false
+      if (root.refreshPending) {
+        root.refreshPending = false
+        Qt.callLater(root.refresh)
+      }
     }
   }
 
-  // Optimistic refresh right after our own click, plus a slow poll.
+  Process {
+    id: toggleProc
+    command: [root.cliPath, "toggle"]
+
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.actionFailed = false
+      } else {
+        // Keep this visible (do not let the status poll erase it immediately).
+        root.actionFailed = true
+        if (root.bar) root.bar.run("omarchy-notification-send 'Keyboard lock' 'Lock toggle failed -- run kidlock doctor for the reason, then click to retry'")
+      }
+      // Refresh only after toggle finished: no race with an in-flight status.
+      root.refresh()
+    }
+  }
+
+  // Never let a stuck child process wedge the indicator forever.
+  Timer {
+    interval: 4000
+    running: statusProc.running
+    repeat: false
+    onTriggered: {
+      root.reachable = false
+      statusProc.signal(15)
+    }
+  }
+
+  Timer {
+    interval: 8000
+    running: toggleProc.running
+    repeat: false
+    onTriggered: {
+      toggleProc.signal(15)
+      root.refresh()
+    }
+  }
+
+  // External CLI changes (terminal/SSH/systemd) are picked up within 1.5s;
+  // clicks on this widget refresh immediately when toggle exits.
   Timer {
     interval: 1500
     running: true
     repeat: true
+    triggeredOnStart: true
     onTriggered: root.refresh()
-  }
-
-  // The state file changes on every lock/unlock; watching it makes the
-  // widget flip instantly instead of waiting for the next poll tick.
-  // (The CLI always creates this file, so FileView never watches a
-  // missing path. Timer polling below remains the fallback.)
-  FileView {
-    path: {
-      var rt = Quickshell.env("XDG_RUNTIME_DIR")
-      if (rt) return rt + "/kidlock/state"
-      return Quickshell.env("HOME") + "/.cache/kidlock/state"
-    }
-    watchChanges: true
-    printErrors: false
-    onFileChanged: root.refresh()
   }
 
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // Lock icon + tiny text label so state is obvious at a glance.
-    text: root.locked ? "🔒" : "🔓"
+
+    // Material Design Nerd Font glyphs (rendered in theme fg / urgent colour,
+    // rather than colour emoji whose appearance varies by font).
+    text: root.locked ? "\u{f033e}" : "\u{f033f}"
     active: root.locked
     useActiveColor: true
-    dimmed: !root.reachable
+    dimmed: !root.reachable || toggleProc.running || root.actionFailed
+    interactive: !toggleProc.running
     tooltipText: !root.reachable
-      ? "Keyboard lock: compositor unreachable (run `kidlock doctor`)"
-      : (root.locked
-        ? "Keyboard LOCKED -- click to unlock"
-        : "Keyboard UNLOCKED -- click to lock for student session")
+      ? strings.t("tooltip.unavailable")
+      : (toggleProc.running
+        ? strings.t("tooltip.switching")
+        : (root.actionFailed
+          ? strings.t("tooltip.failed")
+          : (root.locked
+            ? strings.t("tooltip.on")
+            : strings.t("tooltip.off"))))
     onPressed: function(b) {
-      if (b === Qt.LeftButton && root.reachable) {
-        root.bar.run("kidlock toggle")
-        Qt.callLater(root.refresh)
-      }
+      if (b === Qt.LeftButton) root.toggle()
     }
   }
-
-  Component.onCompleted: root.refresh()
 }

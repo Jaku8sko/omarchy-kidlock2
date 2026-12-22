@@ -1,122 +1,148 @@
-# kidlock — classroom keyboard lock ON/OFF for Omarchy
+# Kidlock — classroom keyboard lock ON/OFF for Omarchy
 
-A small, transparent **lock on / lock off** switch for **Omarchy OS (Wayland + Hyprland)**.
+![Kidlock bar widget in unlocked and locked states](preview.png)
 
-- **Lock ON:** a student can keep typing normally in the assigned app or webpage,
-  while Ctrl/Alt/Super shortcuts, window-management bindings, Escape/Tab/navigation
-  and other escape keys are swallowed before reaching the app.
+A simple **lock ON / lock OFF** bar button for **Omarchy OS (Wayland + Hyprland)**:
+
+- **Lock ON:** the student keeps typing normally in the assigned app or webpage,
+  while Ctrl/Alt/Super shortcuts, window-management bindings, Escape/Tab/
+  navigation and other escape keys are swallowed before reaching the app.
 - **Lock OFF:** normal keyboard and Hyprland behaviour returns immediately.
-- **How you use it:** click the lock icon on the bar (or run `kidlock toggle`).
+- **How you use it:** left-click the lock icon on the bar (or run `kidlock toggle`).
   The mouse always works. No password prompt, no daemon, no root.
+
+- **Plugin ID:** `io.github.jaku8sko.kidlock`
+- **Kind:** Omarchy Quickshell `bar-widget` (root `BarWidget.qml`, manifest at repo root)
+- **License:** MIT (see [LICENSE](LICENSE))
 
 > **Honesty first:** this is a *shortcut-blocking aid*, not a secure kiosk. A
 > knowledgeable user with shell access can turn it off. Read
-> [Security limitations](#security-limitations) and run the physical-keyboard
-> checklist in [TESTING.md](TESTING.md) before classroom use.
+> [Security limitations](#security-limitations) and complete the
+> physical-keyboard checklist in [TESTING.md](TESTING.md) before classroom use.
 
-## Supported environment
+## Dependencies
 
-| Component | Status |
-|---|---|
-| Omarchy OS 4.x, Hyprland 0.56+ with Lua API | ✅ primary target (live-tested here on Hyprland 0.57.2) |
-| Hyprland `hl.*` Lua API (`define_submap`, `dsp.no_op`, `dsp.submap`) | ✅ required |
-| Omarchy Quickshell bar (`bar-widget` plugin) | ✅ native widget included |
-| Waybar (`custom/kidlock` module) | ✅ snippet included (config reviewed; not live-tested on a running Waybar here) |
-| X11 / GNOME / KDE / Sway | ❌ not supported |
+Kidlock uses only standard tools already present on Omarchy 4 / Hyprland 0.56+:
 
-Dependencies: `bash`, `python3` (stdlib only), `hyprctl`, and core Unix tools.
-`omarchy` / `omarchy-shell` are used for Quickshell plugin placement and cleanup;
-`systemctl --user` is optional for login autostart and stop-to-unlock. **No root
-and no extra packages.**
+| Dependency | Used for | Required? |
+|---|---|---|
+| Omarchy 4.x + Hyprland 0.56+ with the Lua `hl.*` API (`define_submap`, `dsp.no_op`, `dsp.submap`) | Submap registration and compositor state | **Yes** (tested on Hyprland 0.57.2) |
+| `bash` | CLI and install/uninstall scripts | **Yes** (Omarchy default) |
+| `python3` (standard library only) | Lua generator, exact bind-matrix check, atomic config edits | **Yes** (Omarchy default) |
+| `hyprctl` | Talking to this user's Hyprland instance | **Yes** (installed with Hyprland) |
+| JetBrains Mono Nerd Font glyphs | Lock icons in the bar (`BarIconButton` font) | Bundled with Omarchy |
+| `omarchy` / `omarchy-shell` | Plugin validation, bar placement, layout cleanup | Recommended (Omarchy 4 default) |
+| `systemctl --user` | Optional login autostart and stop-to-unlock | Optional (`--no-autostart` skips enabling) |
 
-## How keyboard filtering works
+No root, no `pip`/`npm` packages, no downloads at install time, and no bundled
+binaries. X11, GNOME, KDE and Sway are **not supported**.
 
-The lock uses Hyprland **submaps**, not an evdev grab or keylogger:
+## Installation (full setup)
 
-1. Generated `~/.config/hypr/kidlock.lua` registers a **sticky 2-argument**
-   submap:
+Kidlock has two parts: the Quickshell **bar icon** (QML) and a user-level **lock
+engine** (`~/.local/bin/kidlock` plus a generated Hyprland Lua submap and an
+optional systemd user unit). `omarchy plugin add` by itself only clones QML into
+`~/.config/omarchy/plugins/` — it cannot safely write your Hyprland Lua config —
+so the full install is two steps. This is why the plugin needs the marketplace's
+manual-installation note rather than a one-click-only install button.
 
-   ```lua
-   hl.define_submap("kidlock", function()
-     -- binds mapped to hl.dsp.no_op()
-   end)
-   ```
+> **Explicit consent — what `./install.sh` changes:**
+> By running `install.sh` you agree to it making these user-level changes:
+> - copies `bin/kidlock` and `lib/generate_lua.py` to `~/.local/bin/kidlock` and
+>   `~/.local/bin/kidlock-generate-lua`;
+> - creates `~/.config/kidlock/kidlock.conf` **only if missing** (existing admin
+>   config is never overwritten on re-install);
+> - writes kidlock's own generated file `~/.config/hypr/kidlock.lua` (atomically);
+> - appends one marked line `require("hypr.kidlock")` to
+>   `~/.config/hypr/bindings.lua` if an active require is not already present
+>   (existing lines and comments are never removed or overwritten);
+> - installs `~/.config/systemd/user/kidlock.service` and enables it for
+>   `graphical-session.target` unless `--no-autostart` is passed (default login
+>   state is **UNLOCKED**, so it does not lock your next login);
+> - installs the Quickshell plugin under
+>   `~/.config/omarchy/plugins/io.github.jaku8sko.kidlock/` and adds it to your
+>   bar through Omarchy's own shell layout API (it also removes the legacy
+>   `kidlock.keyboard-lock` dev ID if migrating an older install).
 
-   > Why no `"reset"` second argument? In Hyprland's Lua API the 3-argument form
-   > `define_submap("kidlock", "reset", fn)` sets `submapReset` on binds created
-   > inside `fn`: **the submap resets after the first bind inside it fires**.
-   > For a keyboard lock that would drop the lock on the first swallowed
-   > shortcut. The 2-argument form stays in `kidlock` until explicitly left.
+### Option A — via `omarchy plugin add` (git-managed checkout)
 
-2. `kidlock lock` dispatches `hl.dsp.submap("kidlock")` and verifies that
-   `hyprctl submap` really reports `kidlock`. Before locking it also verifies
-   that the compositor's registered `kidlock` bind set **exactly matches** the
-   current config — a missing, stale or partially loaded submap is refused
-   rather than giving a half-lock.
-
-3. While the compositor is in `kidlock`:
-   - Default Hyprland binds (workspaces, launcher, close/move window, Omarchy
-     bindings) belong to the default submap (`submap == ""`, printed as
-     `default`) and do not match because Hyprland matches non-universal binds
-     only in their own submap.
-   - **All 14 modifier masks containing Ctrl, Alt or Super** (with or without
-     Shift, including 3- and 4-modifier combinations) are bound to `no_op` for
-     letters, digits, F-keys, punctuation, special keys and XF86 browser keys.
-     Pure `SHIFT` is deliberately excluded so uppercase/symbols still type.
-   - **Ctrl and Alt key presses themselves** are swallowed even when other
-     modifiers are already held (and Super too when `BLOCK_SYS=true`). Otherwise
-     an app receives a lone Alt press/release after `Alt+Tab` is swallowed and
-     opens its menu bar. `AltGr` (`ISO_Level3_Shift`) is not bound.
-   - Configurable **bare keys** (`BLOCK_*` flags) are swallowed: Escape (+
-     Shift+Esc), Tab (+ Shift+Tab), arrows (+ Shift+arrows), Home/End/PgUp/PgDn/
-     Insert, F1–F12 (+ Shift+F-keys), Print/Pause/ScrollLock/Menu, and dedicated
-     XF86 browser/launcher keys. With all flags on (default), **1,282 binds**
-     are registered in total.
-   - Everything else — plain letters, digits, space, Enter, Backspace, Delete,
-     punctuation, Shift+letter/symbol combinations, AltGr typing, and all mouse
-     buttons/scroll — flows to the focused window normally.
-
-4. `kidlock unlock` dispatches `submap("reset")` and verifies the compositor is
-   no longer in `kidlock`.
-
-**No daemon, no state file.** The compositor's active submap is the only source
-of truth. Killing the bar, a terminal or the widget cannot wedge input, and
-`kidlock unlock` always talks straight to Hyprland.
-
-## Installation
-
-Run as the desktop session user (never with `sudo`):
+Recommended for marketplace users: keeps the plugin directory a real git
+checkout managed by Omarchy's plugin tooling, then runs the full setup script.
 
 ```bash
-./install.sh                 # Quickshell bar icon (Omarchy 4 default) + user service
-./install.sh --with-waybar   # also copy Waybar snippet + CSS for manual merging
-./install.sh --no-bar        # CLI + Hyprland binds + service only, no bar icon
-./install.sh --no-autostart  # install service without enabling login autostart
+omarchy plugin add https://github.com/Jaku8sko/omarchy-kidlock2.git --yes
+~/.config/omarchy/plugins/io.github.jaku8sko.kidlock/install.sh
 ```
 
-The installer is re-runnable and:
+`--yes` skips the interactive pre-setup enable prompt; the second command
+(`install.sh`, safe to run inside the checkout itself) validates the plugin,
+places the bar icon in the centre, installs CLI/Hyprland binds, reloads Hyprland
+and runs `kidlock doctor`.
 
-- installs `~/.local/bin/kidlock` and `~/.local/bin/kidlock-generate-lua`;
-- creates `~/.config/kidlock/kidlock.conf` (**kept unchanged on re-install**);
-- generates `~/.config/hypr/kidlock.lua` atomically and ensures one active
-  `require("hypr.kidlock")` line in `~/.config/hypr/bindings.lua` (commented
-  mentions are ignored);
-- installs the Quickshell plugin, validates its manifest with `omarchy plugin
-  validate`, asks the shell to rescan plugins, and runs
-  `omarchy bar put kidlock.keyboard-lock --section center` (new placements go to
-  centre; an existing placement chosen by you is left alone);
-- installs and enables `kidlock.service` under `graphical-session.target`
-  (default `KIDLOCK_INITIAL_STATE="UNLOCKED"`, so enabling it does **not** lock
-  your next login unless you opt in);
-- runs `hyprctl reload` and `kidlock doctor` when inside Hyprland.
+### Option B — plain git clone
 
-The bar widget invokes `~/.local/bin/kidlock` by absolute path, so it works even
-if the shell's `PATH` lacks `~/.local/bin`. For terminal commands, make sure
-`~/.local/bin` is on your `PATH` (standard on Omarchy) or call it by full path.
+```bash
+git clone https://github.com/Jaku8sko/omarchy-kidlock2.git
+cd omarchy-kidlock2
+./install.sh
+```
 
-### Manual installation (stock Hyprland with the Lua API)
+`install.sh` copies the QML plugin into
+`~/.config/omarchy/plugins/io.github.jaku8sko.kidlock/`. Flags:
+`--with-waybar` (also copy Waybar files), `--no-bar` (skip bar icon),
+`--no-autostart` (install unit without enabling login autostart).
 
-If `~/.config/hypr/bindings.lua` does not exist or is not loaded by your setup:
+The bar icon runs `~/.local/bin/kidlock` by absolute path, so it works even when
+`PATH` lacks `~/.local/bin`. For terminal commands, ensure `~/.local/bin` is on
+`PATH` (standard on Omarchy) or call `~/.local/bin/kidlock` directly.
+
+### Updating
+
+For the `omarchy plugin add` checkout (Option A):
+
+```bash
+omarchy plugin update io.github.jaku8sko.kidlock --yes
+~/.config/omarchy/plugins/io.github.jaku8sko.kidlock/install.sh
+```
+
+`omarchy plugin update` fast-forwards the QML/git checkout; the second command
+re-syncs `~/.local/bin/kidlock` and regenerates Lua while keeping your
+`kidlock.conf`. For a plain clone (Option B), pull and re-run `./install.sh`.
+
+## Removal / uninstall
+
+Run Kidlock's uninstaller **before** any manual deletion of its plugin folder
+(`omarchy plugin remove` alone only deletes QML files and would leave the
+Hyprland `require` hook and CLI behind):
+
+```bash
+# Works for Option A (deletes the plugin checkout itself cleanly) and Option B:
+~/.config/omarchy/plugins/io.github.jaku8sko.kidlock/uninstall.sh
+
+# Or, from your original git clone (Option B):
+./uninstall.sh
+```
+
+`uninstall.sh`:
+
+1. Unlocks first while the `kidlock` submap still exists.
+2. Stops/disables `kidlock.service`, removes the unit and runs
+   `systemctl --user daemon-reload`.
+3. Removes **only** Kidlock's bar layout entries (both the current ID and legacy
+   dev ID) via shell IPC when the shell is running, or a targeted atomic edit of
+   `shell.json` when the shell is offline — never `omarchy bar reset`.
+4. Deletes the plugin directory (including `.git` when self-removing an
+   `omarchy plugin add` checkout), removes standalone `require("hypr.kidlock")`
+   lines from `bindings.lua` (comments and unrelated lines are preserved),
+   removes generated `kidlock.lua` and the CLI binaries, and reloads Hyprland.
+
+Kept intentionally for review: `~/.config/kidlock/kidlock.conf` and any optional
+Waybar files (`~/.config/waybar/kidlock-*`). Delete them by hand when no longer
+wanted.
+
+### Manual install without bar widget or systemd (advanced)
+
+If you only want the CLI and Hyprland submap on stock Hyprland with the Lua API:
 
 ```bash
 mkdir -p ~/.local/bin ~/.config/kidlock ~/.config/hypr
@@ -124,263 +150,252 @@ cp bin/kidlock ~/.local/bin/kidlock
 cp lib/generate_lua.py ~/.local/bin/kidlock-generate-lua
 chmod +x ~/.local/bin/kidlock ~/.local/bin/kidlock-generate-lua
 cp -n config/kidlock.conf ~/.config/kidlock/kidlock.conf
-~/.local/bin/kidlock apply-config     # finds sibling kidlock-generate-lua automatically
-hyprctl reload
-kidlock doctor                        # with ~/.local/bin on PATH, or full path
+~/.local/bin/kidlock apply-config     # finds sibling generator automatically
 ```
 
-Load the generated module from whichever Lua file your Hyprland entrypoint
-requires (for example `~/.config/hypr/hyprland.lua`):
-
-```lua
-require("hypr.kidlock")
-```
-
-`kidlock doctor` checks for Hyprland socket reachability, exact bind coverage,
-typing non-bind invariants, and `kidlock`-related `configerrors`.
+Add `require("hypr.kidlock")` to whichever Lua file your Hyprland entrypoint
+loads (for example `~/.config/hypr/hyprland.lua`), then run
+`hyprctl reload && ~/.local/bin/kidlock doctor`.
 
 ## Using the lock
 
 ### Bar icon (normal path)
 
-- **Left-click** toggles **lock ON ⇄ lock OFF**.
-- **Unlocked (OFF):** monochrome open-lock Nerd Font glyph in your bar's normal
-  foreground colour. Tooltip: `Keyboard lock is OFF -- click to turn ON`.
-- **Locked (ON):** closed-lock glyph highlighted in your theme's urgent colour
-  (red in most themes). Tooltip: `Keyboard lock is ON -- click to turn OFF`.
-- **Unavailable:** icon dims and tooltip explains how to retry. Clicking retries
-  the toggle; the indicator polls every 1.5 s and also refreshes immediately
-  after its own toggle command exits, so it cannot race an in-flight toggle.
-  If a toggle command itself fails (for example stale binds), the icon stays
-  dimmed with a specific retry/diagnostic tooltip and sends a desktop
-  notification instead of silently snapping back to looking normal.
+- **Left-click** flips **lock ON ⇄ lock OFF**.
+- **OFF (unlocked):** open-lock Nerd Font glyph in your bar's normal foreground
+  colour. Tooltip: `Keyboard lock is OFF -- click to turn ON`.
+- **ON (locked):** closed-lock glyph in your theme's urgent colour (red in most
+  themes). Tooltip: `Keyboard lock is ON -- click to turn OFF`.
+- **Switching:** briefly dims while `toggle` runs (double-clicks ignored) and
+  refreshes state immediately when `toggle` exits. External `kidlock` commands
+  are picked up within 1.5 s by polling.
+- **Failed toggle:** if `toggle` exits non-zero (e.g. stale binds after a manual
+  config edit), the icon **stays dimmed**, shows a retry/diagnostic tooltip and
+  sends a desktop notification. Click again to retry.
+- **Unreachable:** if Hyprland itself cannot be reached, the icon dims and the
+  tooltip explains how to diagnose it.
 
 ### Terminal
 
 ```bash
-kidlock lock          # lock ON (idempotent)
-kidlock unlock        # lock OFF (emergency-safe)
+kidlock lock          # turn lock ON (idempotent)
+kidlock unlock        # turn lock OFF (emergency-safe)
 kidlock toggle        # flip ON <-> OFF
-kidlock status        # LOCKED or UNLOCKED (reads compositor directly)
+kidlock status        # LOCKED or UNLOCKED (reads compositor submap directly)
 kidlock status --waybar
 kidlock doctor        # full installation/session/bind diagnostics
 ```
 
-`kidlock status` prints `UNKNOWN` and exits **1** if Hyprland cannot be reached
-(this is what lets the widget dim honestly). `kidlock status --waybar` always
-prints valid JSON and exits 0, using class `"unavailable"` if Hyprland is down.
+`kidlock status` prints `UNKNOWN` and exits **1** if Hyprland cannot be reached.
+`kidlock status --waybar` always prints valid JSON and exits 0, using class
+`"unavailable"` when Hyprland is unreachable. `--quiet` on `lock`/`unlock`/
+`toggle` suppresses desktop notifications and stdout messages (errors still go
+to stderr).
 
-`--quiet` (`lock --quiet`, `unlock --quiet`, `toggle --quiet`) suppresses the
-desktop notification and stdout message; errors still go to stderr. The systemd
-unit and `boot` use this so login/logout do not pop notifications.
+### Waybar (optional, Waybar-based Hyprland systems)
 
-### Waybar (Waybar-based Hyprland systems)
-
-1. Merge the `"custom/kidlock"` object from `waybar/waybar-module.jsonc` into your
-   Waybar config and add `"custom/kidlock"` to `modules-center`.
+1. Merge `"custom/kidlock"` from `waybar/waybar-module.jsonc` into your Waybar
+   config and add `"custom/kidlock"` to `modules-center`.
 2. Append `waybar/kidlock.css` to `~/.config/waybar/style.css`.
-3. Restart Waybar. Left-click toggles; right-click runs `kidlock unlock`
-   unconditionally. CSS classes: `.unlocked`, `.locked`, `.unavailable`.
+3. Restart Waybar. Left-click toggles; right-click runs `kidlock unlock`.
+   CSS classes: `.unlocked`, `.locked`, `.unavailable`.
+
+## How keyboard filtering works
+
+Kidlock uses Hyprland **submaps**, not an evdev grab or keylogger:
+
+1. `~/.config/hypr/kidlock.lua` defines a **sticky 2-argument** submap:
+
+   ```lua
+   hl.define_submap("kidlock", function()
+     -- binds mapped to hl.dsp.no_op()
+   end)
+   ```
+
+   Why no `"reset"` second argument? In Hyprland's Lua API,
+   `define_submap("kidlock", "reset", fn)` sets `submapReset` on binds created
+   inside `fn`: **the submap exits after the first bind inside it fires**.
+   That would drop the lock on the first swallowed shortcut. The 2-argument
+   form stays in `kidlock` until explicitly left.
+
+2. Default Hyprland binds (workspaces, launcher, close/move window, Omarchy
+   bindings) belong to the default submap (`submap == ""`, printed by
+   `hyprctl submap` as `default`) and do not match while in `kidlock` because
+   Hyprland matches non-universal binds only in their own submap.
+
+3. Inside `kidlock` (**1,282 binds** with default flags):
+   - **All 14 modifier masks containing Ctrl, Alt or Super** (with or without
+     Shift, including 3- and 4-modifier combinations) are bound to `no_op` for
+     letters, digits, F1–F12, punctuation, special keys and XF86 browser keys.
+     Pure `SHIFT` is excluded so uppercase and symbols still type.
+   - **Ctrl and Alt key presses themselves** are swallowed even with other
+     modifiers already held (and Super too when `BLOCK_SYS=true`). Otherwise an
+     app receives a lone Alt press/release after `Alt+Tab` is swallowed and
+     opens its menu bar. AltGr (`ISO_Level3_Shift`) is not bound.
+   - Configurable **bare / Shift-bare keys** (`BLOCK_*` flags): Escape (+
+     Shift+Esc), Tab (+ Shift+Tab), arrows (+ Shift+arrows), Home/End/PgUp/PgDn/
+     Insert, F1–F12 (+ Shift+F-keys), Print/Pause/ScrollLock/Menu, and XF86
+     browser/launcher keys.
+   - **Unbound (flow to the app):** plain letters, digits, space, Enter,
+     Backspace, Delete, punctuation, Shift+letter/symbol combinations, AltGr
+     typing, and all mouse buttons/scroll.
+
+4. `lock` verifies the compositor's registered `(modmask, key)` set **exactly
+   matches** the current config before entering `kidlock`, and verifies the
+   submap afterwards. `unlock` dispatches `submap("reset")` and verifies the
+   compositor left `kidlock`.
+
+5. **No daemon, no state file:** the compositor's active submap is the sole
+   source of truth. Crashing the bar, widget or a terminal cannot wedge input.
 
 ## Configuration (`~/.config/kidlock/kidlock.conf`)
 
-Format is simple `KEY=VALUE`: optional single/double surrounding quotes,
-full-line `#` comments, no shell code execution. Inline `#` comments after values
-are not supported. Both `kidlock` (Bash) and `generate_lua.py` (Python) use the
-same parser rules. Booleans accept `true/false`, `1/0`, `yes/no`, `on/off`
-(case-insensitive); invalid values are rejected with an error.
+Simple `KEY=VALUE` lines, optional matching single/double surrounding quotes,
+full-line `#` comments only (no inline comments, no shell code execution).
+Both Bash and Python parse it identically. Booleans accept `true/false`, `1/0`,
+`yes/no`, `on/off` (case-insensitive); invalid values are rejected.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `KIDLOCK_ENABLED` | `true` | Master switch for **login autostart** only; manual `lock` and bar clicks still work |
 | `KIDLOCK_INITIAL_STATE` | `UNLOCKED` | `LOCKED` or `UNLOCKED` applied by `kidlock boot` at login |
-| `KIDLOCK_USER` | *(empty)* | If set (e.g. `"student"`), only that real login name (`id -un`, not spoofable via `USER=...`) may lock/unlock |
+| `KIDLOCK_USER` | *(empty)* | If set, only that real username (`id -un`) may lock/unlock |
 | `BLOCK_ESC` | `true` | Bare `Escape` and `Shift+Escape` |
 | `BLOCK_TAB` | `true` | Bare `Tab` and `Shift+Tab` |
 | `BLOCK_ARROWS` | `true` | Arrows and `Shift`+arrows |
-| `BLOCK_NAV` | `true` | Bare `Home`, `End`, `PgUp`, `PgDn`, `Insert` (Shift+Home/End selection stays available) |
+| `BLOCK_NAV` | `true` | Bare `Home`, `End`, `PgUp`, `PgDn`, `Insert` (Shift+Home/End stays available) |
 | `BLOCK_FKEYS` | `true` | Bare and `Shift`+`F1`–`F12` |
-| `BLOCK_SYS` | `true` | Print/Pause/ScrollLock/Menu (+ Shift variants), lone Super, XF86 browser/launcher keys |
+| `BLOCK_SYS` | `true` | Print/Pause/ScrollLock/Menu (+ Shift), lone Super, XF86 browser/launcher keys |
 
-Modifier combos with Ctrl/Alt/Super (and Ctrl/Alt modifier-key presses) are
-always part of the lock and are not toggled by `BLOCK_*`.
-
-After changing `BLOCK_*` flags:
+Ctrl/Alt/Super modifier combos and Ctrl/Alt modifier presses are always part of
+the lock, independent of `BLOCK_*`. After editing `BLOCK_*`:
 
 ```bash
 kidlock apply-config && hyprctl reload
-kidlock doctor    # confirms loaded binds match config; catches forgotten reload
+kidlock doctor    # catches forgotten reload (loaded vs config mismatch)
 ```
 
-## Login autostart / systemd user unit
+## systemd user unit (optional login state)
 
 ```bash
-systemctl --user start kidlock.service    # apply initial state now (default: stay unlocked)
-systemctl --user stop kidlock.service     # unlock (ExecStop runs unlock --quiet)
-systemctl --user restart kidlock.service  # stop unlocks first, then boot applies config
+systemctl --user start kidlock.service    # apply boot state now (default: UNLOCKED)
+systemctl --user stop kidlock.service     # unlock (ExecStop unlock --quiet)
+systemctl --user restart kidlock.service  # unlock first, then apply boot state
 systemctl --user disable --now kidlock.service
 ```
 
-The unit runs `After=graphical-session.target` with
-`WantedBy=graphical-session.target` so Hyprland is normally up first. For
-`KIDLOCK_INITIAL_STATE="LOCKED"`, `boot` retries for up to 5 seconds in case the
-compositor socket/binds are still appearing. If locking still fails, the unit is
-reported **failed** by systemd while your session remains safely **unlocked**
-(fail-open). Stopping the unit never fails logout because `ExecStop=` uses `-`
-and unlock is best-effort.
+Unit is ordered `After=graphical-session.target` and enabled under
+`WantedBy=graphical-session.target`. With `KIDLOCK_INITIAL_STATE="LOCKED"`, boot
+retries up to 5 s for the compositor socket/binds. If initial locking still
+fails, systemd marks the unit **failed** while the session stays **unlocked**
+(fail-open). Stopping uses `ExecStop=-...` so logout never fails on it.
 
 ## Student-session scope
 
-- Runs as your normal user, never root (`kidlock` refuses `uid 0`).
-- `hyprctl` connects to this user's Hyprland socket under
-  `XDG_RUNTIME_DIR/hypr/`; another user's session or another seat is untouched.
-- Inside the graphical session, `HYPRLAND_INSTANCE_SIGNATURE` is used. From an
-  SSH or VT shell where it is missing (or stale after a compositor restart),
-  `kidlock` finds this user's instance socket in `XDG_RUNTIME_DIR` (or standard
-  `/run/user/<uid>` when `XDG_RUNTIME_DIR` was unset).
-- An explicit `XDG_RUNTIME_DIR` is respected for session isolation. If multiple
-  Hyprland instances for the same user exist and none is explicitly selected,
-  `kidlock` refuses to guess rather than unlocking the wrong session.
+- Refuses `uid 0` (root) and checks `KIDLOCK_USER` against real `id -un`.
+- Talks only to this user's Hyprland socket in `XDG_RUNTIME_DIR/hypr/`.
+- From SSH or a VT where `HYPRLAND_INSTANCE_SIGNATURE` is missing/stale, it
+  discovers the single instance socket in `XDG_RUNTIME_DIR` (or `/run/user/<uid>`
+  if `XDG_RUNTIME_DIR` is unset). An explicit `XDG_RUNTIME_DIR` is respected. If
+  multiple instances exist for the same user and none is selected via
+  `HYPRLAND_INSTANCE_SIGNATURE`, it refuses to guess.
 
-## Emergency / admin recovery
+## Emergency recovery
 
-The keyboard lock **never** blocks mouse clicks or kernel VT switching.
+Mouse input and kernel VT switching are never blocked.
 
-1. **Mouse:** click the bar lock icon. If the icon looks dimmed, click again.
-2. **Any shell logged in as the session user** (terminal, SSH, or VT):
-   ```bash
-   kidlock unlock
-   ```
-   Works even with no `HYPRLAND_INSTANCE_SIGNATURE` or `XDG_RUNTIME_DIR` set.
-3. **Kernel virtual terminal (cannot be blocked by Hyprland):** press
-   `Ctrl+Alt+F3`. Log in **as the student/session user** (root is refused by
-   kidlock; if you log in as admin, run `su - student` first). Run
-   `kidlock unlock`, then switch back to your graphical VT (`Ctrl+Alt+F1` or
-   `F2`, whichever runs your graphical session).
-4. **From an active user session bus:**
-   `systemctl --user stop kidlock.service` (its `ExecStop` unlocks).
-5. **Direct compositor reset (inside the session or with `HYPRLAND_INSTANCE_SIGNATURE` set):**
-   `hyprctl eval 'hl.dispatch(hl.dsp.submap("reset"))'`, then `hyprctl reload`
-   if binds were broken. `hyprctl reload` keeps the current submap, so step 5
-   (or `kidlock unlock`) is what actually exits `kidlock`.
-
-## Uninstall
-
-```bash
-./uninstall.sh
-```
-
-It unlocks first while the submap still exists, stops/disables the unit and runs
-`systemctl --user daemon-reload`, removes only kidlock's bar layout entry (via
-shell IPC while the shell runs, or an atomic targeted edit of `shell.json` when
-the shell is offline — never `omarchy bar reset`), removes the plugin directory,
-removes only standalone `require(... "hypr.kidlock")` lines from `bindings.lua`
-(comments and other lines are untouched), removes the CLI/generated Lua/legacy
-runtime leftovers, and reloads Hyprland.
-
-Your `~/.config/kidlock/kidlock.conf` and optional Waybar files are kept for
-review; delete them by hand if unwanted.
+1. **Mouse:** click the bar icon (click again if dimmed).
+2. **Shell logged in as the session user** (terminal, SSH or VT):
+   `kidlock unlock` — works even without `HYPRLAND_INSTANCE_SIGNATURE` or
+   `XDG_RUNTIME_DIR` set.
+3. **Kernel VT:** press `Ctrl+Alt+F3`, log in **as the student/session user**
+   (root is refused; if logged in as admin run `su - student` first), run
+   `kidlock unlock`, then switch back (`Ctrl+Alt+F1`/`F2`, whichever VT runs
+   the graphical session).
+4. **Active user systemd session:** `systemctl --user stop kidlock.service`.
+5. **Direct compositor reset** (with `HYPRLAND_INSTANCE_SIGNATURE` set):
+   `hyprctl eval 'hl.dispatch(hl.dsp.submap("reset"))'`. Note `hyprctl reload`
+   keeps the active submap, so use `unlock` or step 5 to leave `kidlock`.
 
 ## Security limitations (not a secure kiosk)
 
-- **Same-user privilege:** the lock runs as the student user. A student who can
-  reach a shell (mouse-opened terminal, SSH, another VT) can run `kidlock unlock`
-  or edit config. This stops *accidental* escapes and casual shortcut abuse,
-  not a determined user.
-- **Virtual keyboards bypass compositor bind matching.** On Hyprland 0.56 it was
-  verified that keys injected via the virtual-keyboard protocol (`wtype`, and
-  on-screen keyboards using that protocol) do not trigger compositor binds —
-  neither default binds nor kidlock's `no_op` binds. A user able to run `wtype`
-  could inject Ctrl+W straight into an app. Don't provide shell access or
-  virtual-keyboard tools in strict environments.
-- **Kernel-level events:** `Ctrl+Alt+F1`–`F6` VT switching, SysRq, and power
-  button handling happen below Hyprland and remain active (VT switching is also
-  your recovery path).
+- **Same-user privilege:** runs as the student user. A student who can reach a
+  shell (mouse-opened terminal, SSH, VT) can run `kidlock unlock` or edit config.
+  This stops accidental escapes and casual shortcut abuse, not a determined
+  attacker with shell access.
+- **Virtual keyboards bypass bind matching:** on Hyprland 0.56, virtual-keyboard
+  protocol input (`wtype` and on-screen keyboards using that protocol) did not
+  trigger compositor binds — neither default binds nor `kidlock` `no_op` binds.
+  A user who can run `wtype` could inject shortcuts straight into an app.
+- **Kernel-level events:** `Ctrl+Alt+F1`–`F6` VT switching, SysRq and the power
+  button operate below Hyprland (VT switching doubles as recovery).
 - **Outside bind matching:** xdg GlobalShortcuts, some IME hotkeys, touchpad
-  gestures, accessibility features, and remapping tools are not guaranteed to
-  be submap binds.
-- **Mouse stays free by design:** students can click links/tabs/buttons in the
-  open app or on screen. Use browser/OS restrictions if content itself must be
-  locked down.
-- **Keyboard layouts:** binds use base keysyms plus exact modifier masks. AltGr
-  (`ISO_Level3_Shift` / `MOD5`) is intentionally not bound, and layouts where
-  AltGr is implemented via `Ctrl+Alt` instead of `MOD5` may see AltGr combos
-  blocked by the `Ctrl+Alt` policy. Non-US layouts and layout-group switching
-  must be checked on a physical keyboard (`TESTING.md`).
-- **Other devices/sessions:** newly plugged-in keyboards on the same seat follow
-  the compositor submap, but other logins/seats, SSH sessions, and non-Hyprland
-  sessions are unaffected.
-
-For real kiosk enforcement use a dedicated locked-down account, disabled VTs,
-polkit restrictions, no shell/virtual-keyboard tools, and a kiosk compositor
-setup. Kidlock is one layer, not the wall.
+  gestures and accessibility tools may not be governed by keybind submaps.
+- **Mouse stays free by design:** links, tabs and buttons remain clickable. Use
+  browser/OS restrictions if content itself must be locked down.
+- **Layouts / AltGr:** binds match base keysyms plus exact modifier masks. AltGr
+  (`ISO_Level3_Shift` / `MOD5`) is not bound, but layouts implementing AltGr via
+  `Ctrl+Alt` may see AltGr combos blocked by the Ctrl+Alt policy. Non-US layouts
+  and layout groups must be checked on a physical keyboard.
+- **Other sessions/devices:** other user logins, other seats and SSH sessions
+  are unaffected; new keyboards on the same Hyprland seat follow the submap.
 
 ## Validation status
 
-Verified on this checkout (v0.2.0, 2026-12-22, Omarchy 4 / Hyprland 0.57.2):
+Verified for v0.3.0 (2026-12-22, Omarchy 4 / Hyprland 0.57.2):
 
-- **Offline suite — `python3 tests/test_kidlock.py`: 25/25 PASS.** Covers Lua
-  generation/uniqueness, all 14 modifier masks, flag toggling, shared config
-  parser and invalid booleans, pure `--stdout` output, atomic writes, mocked
-  lock/unlock/toggle/status, compositor-down `UNKNOWN` vs Waybar JSON, silent
-  and failed dispatch handling, partial-bind lock refusal, socket discovery
-  and multi-instance/session scoping, real-uid owner/root checks, exact
-  `doctor` matrix and stale-config detection, `boot` retries and settings,
-  installer idempotence + generator lookup without PATH, the **installed**
-  extensionless-generator `doctor`/`lock`/`unlock` layout, clean uninstall
-  (both shell IPC and offline `shell.json` paths), and `systemd-analyze verify`.
-- **Live integration — `./tests/smoke.sh`: 9 PASS, 0 FAIL, 1 SKIP.** Registered
-  all **1,282** binds temporarily on Hyprland 0.57.2 and verified exact
-  `(modmask, key)` set, `no_op` + consuming flags, no bare/Shift typing-key
-  binds, no config errors, lock/unlock/toggle roundtrips, Waybar JSON, and
-  emergency unlock from `env -i` with only `HOME` and `PATH`. Cleanup verified
-  return to `default` with 0 leftover `kidlock` binds. The 1 SKIP is the
-  physical-keyboard matrix, reported explicitly (no bogus `wtype` pass).
-- **Bar widget:** `omarchy plugin validate` passes; `omarchy agent look plugin`
-  rendered unlocked, locked and unavailable states with no QML errors; images
-  were visually inspected (Nerd Font lock icons, theme/urgent colours, dimmed
-  unavailable state).
-- **Not yet verified:**
-  - **Physical-keyboard matrix (`TESTING.md` items 1–14): NOT RUN — REQUIRED
-    before classroom use.** `wtype` is *not* used as a substitute because
-    virtual-keyboard input bypasses bind matching.
-  - Running Waybar instance (Waybar is not installed here; CLI JSON states were
-    tested).
-  - Real login/logout autostart cycle on a student account and second-user
-    coexistence (covered by unit/mock checks, not a second live seat).
+- **Offline suite — `python3 tests/test_kidlock.py`: 27/27 PASS.** Includes the
+  installed extensionless-generator layout, git-checkout self-install/self-
+  uninstall, legacy ID migration, and root marketplace layout checks (single
+  root manifest, permanent lowercase ID, root preview, README/LICENSE, zero
+  symlinks).
+- **Live integration — `./tests/smoke.sh`:** passes on Hyprland 0.57.2 in both
+  self-registering and pre-registered modes (1,282 exact `(modmask, key)` binds,
+  typing non-binds, roundtrips, Waybar JSON, bare-environment `env -i` unlock,
+  full cleanup back to `default` with no config errors).
+- **Marketplace static validation:** root `manifest.json` passes
+  `omarchy plugin validate` and the official marketplace `inspectSubmission`
+  compatibility/structure check. The Automated Security Baseline is also run on
+  the exact commit; its deterministic report is posted on the submission issue
+  (installer and systemd capabilities are expected and flagged for maintainer
+  review).
+- **Bar UI:** `omarchy plugin validate` passes and `omarchy agent look plugin`
+  renders unlocked, locked, unavailable and failed states without QML errors;
+  an automated QML left-button press on the installed widget flips
+  `locked: false → true → false` cleanly.
+- **Still required before classroom reliance:**
+  - Physical-keyboard matrix in [TESTING.md](TESTING.md) — `wtype` is *not* a
+    valid substitute because virtual-keyboard input bypasses bind matching.
+  - Running Waybar (not installed here) and a real student-account login/logout
+    cycle on another user account.
 
-## Known limitations / troubleshooting
-
-- Hyprland Lua API only; `hyprctl reload` re-registers binds and **keeps** the
-  active submap. Reload after a broken manual config edit can drop binds —
-  `kidlock doctor` catches missing/stale binds, and `lock` refuses to enter a
-  partial submap.
-- Bar icon syncs within 1.5 s for external CLI changes, immediately after its
-  own click.
+## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `kidlock lock` → “lock precheck failed” | Read the specific first-line reason (`kidlock doctor` prints it too). Usually config changed without reloading: run `kidlock apply-config && hyprctl reload`. If `bindings.lua` was missing at install, add `require("hypr.kidlock")` to your loaded Hyprland Lua entrypoint first. |
-| Bar click dims icon and shows a “did not switch” notification | The toggle command exited non-zero; the icon now stays dimmed so the failure is visible. Click to retry, or run `kidlock doctor` to see the exact cause. |
-| Bar icon dimmed / tooltip says unavailable | Click it to retry. If it stays dimmed, run `kidlock doctor` — Hyprland or the IPC socket is unreachable. |
-| `kidlock status` prints `UNKNOWN` (exit 1) | Compositor socket not reachable from that shell. Inside a multi-instance setup set `HYPRLAND_INSTANCE_SIGNATURE`; from SSH/VT ensure you are logged in as the session user. |
-| `lock` says owned by another user | `KIDLOCK_USER` in `~/.config/kidlock/kidlock.conf` pins a username; fix it or clear it for this user. |
-| Doctor says count differs from expected | Config changed without applying, or binds not reloaded. Run `kidlock apply-config && hyprctl reload`. |
-| Normal typing broken while locked | Run `kidlock unlock` immediately (or bar click), then `hyprctl -j binds` to find any custom bind in submap `kidlock` and report it. Kidlock itself never binds bare/Shift typing keys. |
-| `hyprctl configerrors` mentions kidlock | Run `kidlock apply-config`, ensure only one active `require("hypr.kidlock")` exists, then `hyprctl reload`. |
+| `kidlock lock` → “lock precheck failed” | Run `kidlock doctor` to see the specific mismatch. After config edits run `kidlock apply-config && hyprctl reload`. Ensure `require("hypr.kidlock")` is in a loaded Lua config file. |
+| Bar icon stays dimmed after click with failure notification | Toggle exited non-zero; read tooltip and run `kidlock doctor`. Fix reported issue, then click again to retry. |
+| `kidlock status` prints `UNKNOWN` | Hyprland socket unreachable from that shell. Check you are logged in as the session user; in multi-instance setups set `HYPRLAND_INSTANCE_SIGNATURE`. |
+| `lock` says owned by another user | `KIDLOCK_USER` is set in `~/.config/kidlock/kidlock.conf`; update or clear it. |
+| Doctor says bind count differs from expected | Run `kidlock apply-config && hyprctl reload` to sync config edits. |
+| Typing broken while locked | Click bar icon or run `kidlock unlock` (from VT/SSH works too). Then report `hyprctl -j binds` for submap `kidlock`. |
+| Normal Hyprland shortcuts still work while locked | Compositor is not in `kidlock` or binds missing: `hyprctl submap` and `kidlock doctor`. |
 
-## Files
+## Repository layout
 
 ```
-bin/kidlock                         CLI (lock/unlock/toggle/status/boot/apply-config/doctor)
-lib/generate_lua.py                 KEY=VALUE -> sticky Hyprland Lua submap (stdlib only)
-config/kidlock.conf                 admin config defaults
-systemd/kidlock.service             user unit: optional boot state, stop-to-unlock
-quickshell/kidlock.keyboard-lock/   native Omarchy bar icon (manifest, QML, i18n/en.json)
-waybar/                             Waybar custom-module snippet + CSS
-install.sh / uninstall.sh           user-level install and clean removal
-tests/test_kidlock.py               offline mocked unit/integration tests (no session needed)
-tests/smoke.sh                      self-restoring live Hyprland integration checks
-TESTING.md                          manual physical-keyboard checklist
-LICENSE                             MIT
+manifest.json                  root Omarchy plugin manifest (id io.github.jaku8sko.kidlock)
+BarWidget.qml                  root bar-widget entry point
+i18n/en.json                   widget tooltip strings
+preview.png                    marketplace preview (real widget renders + state summary)
+bin/kidlock                    CLI (lock/unlock/toggle/status/boot/apply-config/doctor)
+lib/generate_lua.py            KEY=VALUE -> sticky Hyprland Lua submap (stdlib only)
+config/kidlock.conf            default admin config (installed only if missing)
+systemd/kidlock.service        optional user unit (stop-to-unlock)
+waybar/                        optional Waybar custom module + CSS
+install.sh / uninstall.sh      user-level setup and complete removal (no root)
+tests/test_kidlock.py          offline mocked unit/integration + layout tests
+tests/smoke.sh                 self-restoring live Hyprland integration test
+TESTING.md                     physical-keyboard checklist
+LICENSE                        MIT
 ```

@@ -16,9 +16,11 @@ Uses temporary `HOME` / `XDG_RUNTIME_DIR`, real temporary Unix socket files for
 discovery checks, and fake `hyprctl` / `systemctl` / `omarchy*` executables.
 It **never** touches the live session, systemd or desktop bar.
 
-**Reference result (2026-12-22, Hyprland 0.57.2 machine):** **25/25 PASS**.
-Includes a regression test for the installed layout where the generator file
-is extensionless (`~/.local/bin/kidlock-generate-lua`).
+**Reference result (2026-12-22, Hyprland 0.57.2 machine):** **27/27 PASS**.
+Includes the installed extensionless-generator layout, installing/uninstalling
+from inside the plugin directory itself, legacy plugin ID migration, and
+marketplace root-layout checks (single root `manifest.json`, lowercase ID, root
+`preview.png`, README/LICENSE, no symlinks).
 
 ### 2. Live integration — run on Hyprland inside the target session
 
@@ -51,9 +53,9 @@ active on test failure). Do **not** type on the physical keyboard during the
 ### 3. Bar plugin checks (Omarchy 4)
 
 ```bash
-omarchy plugin validate quickshell/kidlock.keyboard-lock
-omarchy agent look plugin quickshell/kidlock.keyboard-lock --set locked=false --set reachable=true
-omarchy agent look plugin quickshell/kidlock.keyboard-lock --set locked=true  --set reachable=true
+omarchy plugin validate .
+omarchy agent look plugin . --set locked=false --set reachable=true
+omarchy agent look plugin . --set locked=true  --set reachable=true
 ```
 
 For deterministic screenshots without a live CLI, pass `--set cliPath=/path/to/fake-kidlock`

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# install.sh -- install kidlock for the current user (no root required).
-# Re-runnable: keeps kidlock.conf, avoids duplicate require lines, and leaves
-# an already-placed bar widget where the user put it.
+# install.sh -- install kidlock's CLI, Hyprland submap binds, bar icon and user unit.
+# Re-runnable: keeps kidlock.conf, avoids duplicate require lines, and handles
+# both a git-cloned repo and a plugin checkout in ~/.config/omarchy/plugins/<id>.
 
 set -euo pipefail
 
@@ -31,15 +31,62 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 CONF_DIR="${HOME}/.config/kidlock"
 HYPR_DIR="${HOME}/.config/hypr"
-PLUGIN_DIR="${HOME}/.config/omarchy/plugins/kidlock.keyboard-lock"
+PLUGIN_ID="io.github.jaku8sko.kidlock"
+LEGACY_PLUGIN_ID="kidlock.keyboard-lock"
+PLUGIN_DIR="${HOME}/.config/omarchy/plugins/${PLUGIN_ID}"
+LEGACY_PLUGIN_DIR="${HOME}/.config/omarchy/plugins/${LEGACY_PLUGIN_ID}"
+SHELL_JSON="${HOME}/.config/omarchy/shell.json"
 UNIT_DIR="${HOME}/.config/systemd/user"
 
 log()  { printf 'install: %s\n' "$*"; }
 warn() { printf 'install: WARNING: %s\n' "$*" >&2; }
 die()  { printf 'install: ERROR: %s\n' "$*" >&2; exit 1; }
 
+clean_shell_json_offline() {
+    # Used ONLY when shell IPC failed (shell offline), so we never race a live shell.
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "${SHELL_JSON}" "$@" <<'PY' || warn "could not clean stale layout entries in shell.json"
+import json, os, sys, tempfile
+
+path, ids = sys.argv[1], set(sys.argv[2:])
+if not ids or not os.path.isfile(path):
+    sys.exit(0)
+with open(path, "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+
+def item_id(item):
+    if isinstance(item, dict):
+        return item.get("id")
+    return item if isinstance(item, str) else None
+
+def strip_ids(seq):
+    if not isinstance(seq, list):
+        return seq
+    return [item for item in seq if item_id(item) not in ids]
+
+bar = data.get("bar")
+if isinstance(bar, dict) and isinstance(bar.get("layout"), dict):
+    for section, entries in list(bar["layout"].items()):
+        bar["layout"][section] = strip_ids(entries)
+if "plugins" in data:
+    data["plugins"] = strip_ids(data["plugins"])
+
+parent = os.path.dirname(os.path.abspath(path))
+fd, tmp = tempfile.mkstemp(prefix=".shell.json.kidlock.", dir=parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+}
+
 # 0. Preflight ---------------------------------------------------------------
-command -v python3 >/dev/null 2>&1 || die "python3 not found (required by the lua generator)"
+command -v python3 >/dev/null 2>&1 || die "python3 not found (required by the lua generator and layout cleanup)"
 if [ "$(id -u)" -eq 0 ]; then
     die "do not run as root; install as the desktop session user"
 fi
@@ -95,31 +142,55 @@ else
     warn "no ${HYPR_DIR}/bindings.lua -- add require(\"hypr.kidlock\") to your Hyprland Lua entrypoint"
 fi
 
-# 4. Quickshell bar icon ------------------------------------------------------
+# 4. Quickshell bar icon + legacy ID migration --------------------------------
 if [ "${WITH_BAR}" -eq 1 ]; then
-    mkdir -p "${PLUGIN_DIR}"
-    cp "${SRC}/quickshell/kidlock.keyboard-lock/manifest.json" "${PLUGIN_DIR}/manifest.json"
-    cp "${SRC}/quickshell/kidlock.keyboard-lock/BarWidget.qml" "${PLUGIN_DIR}/BarWidget.qml"
+    # Remove the pre-marketplace plugin ID so migration never leaves two icons.
+    legacy_ipc=0
+    if command -v omarchy-shell >/dev/null 2>&1; then
+        legacy_res="$(omarchy-shell shell setPluginEnabled "${LEGACY_PLUGIN_ID}" false 2>/dev/null || true)"
+        [ "${legacy_res}" = "ok" ] && legacy_ipc=1
+    fi
+    rm -rf "${LEGACY_PLUGIN_DIR}"
+    if [ "${legacy_ipc}" -eq 0 ]; then
+        clean_shell_json_offline "${LEGACY_PLUGIN_ID}"
+    fi
+
     mkdir -p "${PLUGIN_DIR}/i18n"
-    cp "${SRC}/quickshell/kidlock.keyboard-lock/i18n/en.json" "${PLUGIN_DIR}/i18n/en.json"
-    log "installed Quickshell widget -> ${PLUGIN_DIR}"
+    src_phys="$(cd "${SRC}" && pwd -P)"
+    dst_phys="$(cd "${PLUGIN_DIR}" && pwd -P)"
+    if [ "${src_phys}" != "${dst_phys}" ]; then
+        cp "${SRC}/manifest.json" "${PLUGIN_DIR}/manifest.json"
+        cp "${SRC}/BarWidget.qml" "${PLUGIN_DIR}/BarWidget.qml"
+        cp "${SRC}/i18n/en.json" "${PLUGIN_DIR}/i18n/en.json"
+    else
+        log "running inside plugin directory ${PLUGIN_DIR}; plugin files already in place"
+    fi
+    log "Quickshell plugin ready -> ${PLUGIN_DIR}"
 
     if command -v omarchy >/dev/null 2>&1; then
         omarchy plugin validate "${PLUGIN_DIR}" >/dev/null \
             || die "installed plugin manifest failed validation: ${PLUGIN_DIR}"
     fi
     if command -v omarchy-shell >/dev/null 2>&1; then
-        # Make a newly-copied third-party plugin known to the running shell.
         omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
     fi
     if command -v omarchy >/dev/null 2>&1 && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-        if omarchy bar put kidlock.keyboard-lock --section center >/dev/null 2>&1; then
-            log "widget is on the bar (new installs use centre; existing placement kept)"
+        placed=0
+        # rescanPlugins scans asynchronously; retry briefly until plugin is known.
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            if omarchy bar put "${PLUGIN_ID}" --section center >/dev/null 2>&1; then
+                placed=1
+                break
+            fi
+            sleep 0.25
+        done
+        if [ "${placed}" -eq 1 ]; then
+            log "widget is on the bar (new placements use centre; existing placement kept)"
         else
-            warn "could not auto-place widget; run: omarchy bar put kidlock.keyboard-lock --section center"
+            warn "could not auto-place widget; run: omarchy bar put ${PLUGIN_ID} --section center"
         fi
     else
-        log "inside Hyprland, place with: omarchy bar put kidlock.keyboard-lock --section center"
+        log "inside Hyprland, place with: omarchy bar put ${PLUGIN_ID} --section center"
     fi
 fi
 
@@ -171,5 +242,6 @@ Done. Lock is a simple ON/OFF switch:
   * Or run:  kidlock lock   /   kidlock unlock   /   kidlock toggle
   * Emergency unlock from any shell, SSH, or VT (logged in as this user):
       kidlock unlock
+  * Remove with: ~/.config/omarchy/plugins/${PLUGIN_ID}/uninstall.sh (or ./uninstall.sh from a clone)
   * Read README.md security limitations and TESTING.md before classroom use.
 EOF

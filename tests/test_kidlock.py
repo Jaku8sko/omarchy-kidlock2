@@ -25,6 +25,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin" / "kidlock"
 GEN_PATH = ROOT / "lib" / "generate_lua.py"
+PLUGIN_ID = "io.github.jaku8sko.kidlock"
+LEGACY_PLUGIN_ID = "kidlock.keyboard-lock"
 
 spec = importlib.util.spec_from_file_location("kidlock_gen", GEN_PATH)
 gen = importlib.util.module_from_spec(spec)
@@ -542,11 +544,11 @@ class InstallUninstallSystemdTests(BaseCase):
         shell_json.write_text(json.dumps({
             "bar": {
                 "layout": {
-                    "center": [{"id": "kidlock.keyboard-lock"}, {"id": "omarchy.clock"}],
-                    "right": [{"id": "kidlock.keyboard-lock"}],
+                    "center": [{"id": PLUGIN_ID}, {"id": LEGACY_PLUGIN_ID}, {"id": "omarchy.clock"}],
+                    "right": [{"id": PLUGIN_ID}],
                 }
             },
-            "plugins": [{"id": "kidlock.keyboard-lock"}, {"id": "keep.me"}],
+            "plugins": [{"id": PLUGIN_ID}, {"id": LEGACY_PLUGIN_ID}, {"id": "keep.me"}],
         }))
         os.chmod(shell_json, 0o644)
 
@@ -581,7 +583,8 @@ class InstallUninstallSystemdTests(BaseCase):
         self.assertFalse((self.home / ".local" / "bin" / "kidlock").exists())
         self.assertFalse((self.home / ".local" / "bin" / "kidlock-generate-lua").exists())
         self.assertFalse((self.home / ".config" / "systemd" / "user" / "kidlock.service").exists())
-        self.assertFalse((self.home / ".config" / "omarchy" / "plugins" / "kidlock.keyboard-lock").exists())
+        self.assertFalse((self.home / ".config" / "omarchy" / "plugins" / PLUGIN_ID).exists())
+        self.assertFalse((self.home / ".config" / "omarchy" / "plugins" / LEGACY_PLUGIN_ID).exists())
         self.assertTrue(conf_path.exists(), "admin config kept on uninstall")
         self.assertFalse((self.xdg / "kidlock").exists())
 
@@ -597,7 +600,7 @@ class InstallUninstallSystemdTests(BaseCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         shell_json = self.home / ".config" / "omarchy" / "shell.json"
         shell_json.parent.mkdir(parents=True, exist_ok=True)
-        original = '{"bar": {"layout": {"center": [{"id": "kidlock.keyboard-lock"}]}}}\n'
+        original = json.dumps({"bar": {"layout": {"center": [{"id": PLUGIN_ID}]}}}) + "\n"
         shell_json.write_text(original)
 
         r2 = self.run_script("uninstall.sh", {**self.outside_session_env(), "FAKE_SHELL_IPC": "1"})
@@ -606,7 +609,8 @@ class InstallUninstallSystemdTests(BaseCase):
             json.loads(line)
             for line in (self.fake_state / "omarchy-shell.jsonl").read_text().splitlines()
         ]
-        self.assertIn(["shell", "setPluginEnabled", "kidlock.keyboard-lock", "false"], calls)
+        self.assertIn(["shell", "setPluginEnabled", PLUGIN_ID, "false"], calls)
+        self.assertIn(["shell", "setPluginEnabled", LEGACY_PLUGIN_ID, "false"], calls)
         self.assertIn(["shell", "rescanPlugins"], calls)
         # Live shell handles persistence; uninstaller must not race-edit file.
         self.assertEqual(shell_json.read_text(), original)
@@ -658,6 +662,90 @@ class InstallUninstallSystemdTests(BaseCase):
             capture_output=True, text=True, timeout=20,
         )
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_install_inside_plugin_checkout_migrates_legacy_and_self_uninstalls(self):
+        # Simulates `omarchy plugin add`: full repo checkout lives at PLUGIN_DIR
+        # and user runs its install.sh from there (SRC == PLUGIN_DIR).
+        plugin_dir = self.home / ".config" / "omarchy" / "plugins" / PLUGIN_ID
+        plugin_dir.mkdir(parents=True)
+        for name in ("manifest.json", "BarWidget.qml", "install.sh", "uninstall.sh"):
+            shutil.copy2(ROOT / name, plugin_dir / name)
+        for d in ("i18n", "bin", "lib", "config", "systemd"):
+            shutil.copytree(ROOT / d, plugin_dir / d, dirs_exist_ok=True)
+
+        legacy_dir = self.home / ".config" / "omarchy" / "plugins" / LEGACY_PLUGIN_ID
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "manifest.json").write_text('{"id": "kidlock.keyboard-lock"}')
+        shell_json = self.home / ".config" / "omarchy" / "shell.json"
+        shell_json.write_text(json.dumps({
+            "bar": {"layout": {"center": [{"id": LEGACY_PLUGIN_ID}, {"id": "omarchy.clock"}]}},
+            "plugins": [],
+        }))
+
+        # Shell offline (FAKE_SHELL_IPC=0) -> offline legacy layout cleanup.
+        r = subprocess.run(
+            ["bash", str(plugin_dir / "install.sh")],
+            env=self.env({**self.outside_session_env(), "FAKE_SHELL_IPC": "0"}),
+            cwd=str(self.tmp), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(legacy_dir.exists())
+        layout = json.loads(shell_json.read_text())["bar"]["layout"]["center"]
+        self.assertEqual(layout, [{"id": "omarchy.clock"}])
+        self.assertTrue((plugin_dir / "BarWidget.qml").is_file())
+        self.assertTrue((plugin_dir / "manifest.json").is_file())
+        self.assertTrue((self.home / ".local" / "bin" / "kidlock").is_file())
+
+        # Run uninstall from inside the plugin directory itself: it must remove
+        # that directory without failing on reading its own script files.
+        r2 = subprocess.run(
+            [str(plugin_dir / "uninstall.sh")],
+            env=self.env({**self.outside_session_env(), "FAKE_SHELL_IPC": "0"}),
+            cwd=str(self.tmp), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertFalse(plugin_dir.exists())
+        self.assertFalse((self.home / ".local" / "bin" / "kidlock").exists())
+
+
+class MarketplaceLayoutTests(unittest.TestCase):
+    def test_root_plugin_layout_id_preview_and_no_symlinks(self):
+        manifests = [p for p in ROOT.rglob("manifest.json") if ".git" not in p.parts]
+        self.assertEqual(manifests, [ROOT / "manifest.json"])
+        manifest = json.loads((ROOT / "manifest.json").read_text())
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(manifest["id"], PLUGIN_ID)
+        self.assertRegex(manifest["id"], r"^[a-z0-9][a-z0-9._-]*$")
+        self.assertFalse(manifest["id"].startswith("omarchy."))
+        self.assertFalse(".." in manifest["id"])
+        for field in ("name", "author", "description", "version"):
+            self.assertIsInstance(manifest.get(field), str)
+            self.assertTrue(manifest[field].strip())
+        self.assertLessEqual(len(manifest["description"]), 500)
+        self.assertEqual(manifest["license"], "MIT")
+        self.assertEqual(manifest["kinds"], ["bar-widget"])
+        ep = manifest["entryPoints"]["barWidget"]
+        self.assertEqual(ep, "BarWidget.qml")
+        self.assertTrue((ROOT / ep).is_file())
+        self.assertTrue((ROOT / "i18n" / "en.json").is_file())
+        qml = (ROOT / "BarWidget.qml").read_text()
+        self.assertIn(f'moduleName: "{PLUGIN_ID}"', qml)
+
+        self.assertTrue((ROOT / "README.md").is_file())
+        self.assertTrue((ROOT / "LICENSE").is_file())
+        self.assertIn("MIT License", (ROOT / "LICENSE").read_text())
+        preview = ROOT / "preview.png"
+        self.assertTrue(preview.is_file() and preview.stat().st_size > 1000)
+        readme = (ROOT / "README.md").read_text().lower()
+        self.assertIn("install", readme)
+        self.assertIn("uninstall", readme)
+        self.assertIn("dependencies", readme)
+
+        symlinks = [
+            str(p) for p in ROOT.rglob("*")
+            if ".git" not in p.parts and p.is_symlink()
+        ]
+        self.assertEqual(symlinks, [])
 
 
 if __name__ == "__main__":

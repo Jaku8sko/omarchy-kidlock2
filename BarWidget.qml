@@ -8,7 +8,7 @@ import qs.Ui
 // State comes only from `kidlock status` (which reads Hyprland's submap).
 BarWidget {
   id: root
-  moduleName: "kidlock.keyboard-lock"
+  moduleName: "io.github.jaku8sko.kidlock"
 
   // Installed CLI location is fixed so the widget works even when the shell's
   // PATH lacks ~/.local/bin. Exposed as a property for offline visual tests.
@@ -20,7 +20,8 @@ BarWidget {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  implicitWidth: button.implicitWidth
+  // BarIconButton handles its own orientation; keep the slot on vertical bars too.
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
   implicitHeight: button.implicitHeight
 
   function refresh() {

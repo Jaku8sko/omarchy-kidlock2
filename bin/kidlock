@@ -7,7 +7,7 @@
 
 set -u
 
-KIDLOCK_VERSION="0.2.0"
+KIDLOCK_VERSION="0.3.0"
 KIDLOCK_SUBMAP="kidlock"
 CONFIG_FILE="${HOME}/.config/kidlock/kidlock.conf"
 

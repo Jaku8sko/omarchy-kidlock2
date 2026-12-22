@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # uninstall.sh -- unlock, unload widget/service, remove files, reload Hyprland.
 # Keeps ~/.config/kidlock/kidlock.conf and optional Waybar files for review.
+# Safe to run from a clone or from inside the installed plugin directory itself.
 
 set -uo pipefail
 
 BIN_DIR="${HOME}/.local/bin"
 HYPR_DIR="${HOME}/.config/hypr"
-PLUGIN_DIR="${HOME}/.config/omarchy/plugins/kidlock.keyboard-lock"
-UNIT_DIR="${HOME}/.config/systemd/user"
+PLUGIN_ID="io.github.jaku8sko.kidlock"
+LEGACY_PLUGIN_ID="kidlock.keyboard-lock"
+PLUGIN_DIR="${HOME}/.config/omarchy/plugins/${PLUGIN_ID}"
+LEGACY_PLUGIN_DIR="${HOME}/.config/omarchy/plugins/${LEGACY_PLUGIN_ID}"
 SHELL_JSON="${HOME}/.config/omarchy/shell.json"
-PLUGIN_ID="kidlock.keyboard-lock"
+UNIT_DIR="${HOME}/.config/systemd/user"
 
 log()  { printf 'uninstall: %s\n' "$*"; }
 warn() { printf 'uninstall: WARNING: %s\n' "$*" >&2; }
@@ -33,23 +36,27 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 log "service stopped/disabled and unit removed"
 
-# 3. Remove widget from bar layout cleanly (without resetting user's bar) -----
-LAYOUT_CLEAN=0
-if command -v omarchy-shell >/dev/null 2>&1; then
-    ipc_result="$(omarchy-shell shell setPluginEnabled "${PLUGIN_ID}" false 2>/dev/null || true)"
-    if [ "${ipc_result}" = "ok" ]; then
-        LAYOUT_CLEAN=1
+# 3. Remove widget layout entries (without resetting user's bar) --------------
+pending_ids=""
+for id in "${PLUGIN_ID}" "${LEGACY_PLUGIN_ID}"; do
+    ipc_ok=0
+    if command -v omarchy-shell >/dev/null 2>&1; then
+        ipc_result="$(omarchy-shell shell setPluginEnabled "${id}" false 2>/dev/null || true)"
+        [ "${ipc_result}" = "ok" ] && ipc_ok=1
     fi
-fi
+    if [ "${ipc_ok}" -eq 0 ]; then
+        pending_ids="${pending_ids} ${id}"
+    fi
+done
 
-# If the shell is not running to handle IPC, edit shell.json atomically and
-# touch only entries belonging to this widget. Never race a live shell here.
-if [ "${LAYOUT_CLEAN}" -eq 0 ] && command -v python3 >/dev/null 2>&1; then
-    python3 - "${SHELL_JSON}" "${PLUGIN_ID}" <<'PY' || warn "could not clean shell.json layout entry"
+# Only edit shell.json when shell IPC did not handle it (i.e. shell offline).
+if [ -n "${pending_ids// /}" ] && command -v python3 >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    python3 - "${SHELL_JSON}" ${pending_ids} <<'PY' || warn "could not clean shell.json layout entries"
 import json, os, sys, tempfile
 
-path, plugin_id = sys.argv[1], sys.argv[2]
-if not os.path.isfile(path):
+path, ids = sys.argv[1], set(sys.argv[2:])
+if not ids or not os.path.isfile(path):
     sys.exit(0)
 try:
     with open(path, "r", encoding="utf-8") as fh:
@@ -63,17 +70,17 @@ def item_id(item):
         return item.get("id")
     return item if isinstance(item, str) else None
 
-def strip_id(seq):
+def strip_ids(seq):
     if not isinstance(seq, list):
         return seq
-    return [item for item in seq if item_id(item) != plugin_id]
+    return [item for item in seq if item_id(item) not in ids]
 
 bar = data.get("bar")
 if isinstance(bar, dict) and isinstance(bar.get("layout"), dict):
     for section, entries in list(bar["layout"].items()):
-        bar["layout"][section] = strip_id(entries)
+        bar["layout"][section] = strip_ids(entries)
 if "plugins" in data:
-    data["plugins"] = strip_id(data["plugins"])
+    data["plugins"] = strip_ids(data["plugins"])
 
 parent = os.path.dirname(os.path.abspath(path))
 fd, tmp = tempfile.mkstemp(prefix=".shell.json.kidlock.", dir=parent)
@@ -89,10 +96,8 @@ finally:
 PY
 fi
 
-if [ -d "${PLUGIN_DIR}" ]; then
-    rm -rf "${PLUGIN_DIR}"
-    log "removed Quickshell plugin files"
-fi
+rm -rf "${PLUGIN_DIR}" "${LEGACY_PLUGIN_DIR}"
+log "removed Quickshell plugin files"
 if command -v omarchy-shell >/dev/null 2>&1; then
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 fi
@@ -125,8 +130,6 @@ PY
         warn "could not update bindings.lua cleanly"
     fi
 elif [ -f "${HYPR_DIR}/bindings.lua" ]; then
-    # python3 is normally present (install preflight); last-resort sed only on
-    # the exact generated require line.
     sed -i '/^require("hypr\.kidlock")  -- kidlock keyboard-lock submap (managed by install\.sh)[[:space:]]*$/d' "${HYPR_DIR}/bindings.lua" || true
 fi
 

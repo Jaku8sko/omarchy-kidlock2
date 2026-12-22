@@ -1,5 +1,5 @@
 // Waybar "custom/kidlock" module for the classroom keyboard lock.
-// On Omarchy 4+ the default bar is Quickshell-based (see ../quickshell/);
+// On Omarchy 4+ the default bar is Quickshell-based (see root BarWidget.qml);
 // use this file on Hyprland setups that run Waybar.
 
 // INSTALL (Waybar):
